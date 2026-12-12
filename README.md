@@ -17,7 +17,7 @@ Authors: GT76 & Claude
 | Path | |
 |---|---|
 | `amiga/mhia314.c`, `amiga/libstart.s` | mhia314.library 1.3 (vbcc) |
-| `amiga/Makefile`, `amiga/build.bat` | build files, need `mhi.h` from the MHI SDK |
+| `amiga/Makefile`, `amiga/build.bat` | build files; need `mhi.h` (MHI SDK) and the a314 headers `a314device/a314.h`, `proto_a314.h`; the Makefile also lists the test player `mhitest.c`, which is not included |
 | `pi/pimhi.py` | decoding service for a314d on the Pi |
 
 ## Pi installation
