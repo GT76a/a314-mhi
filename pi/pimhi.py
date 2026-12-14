@@ -10,12 +10,16 @@
 #   'A'                       pause
 #   'O' <'P'|'A'>             output: Paula via piaudio / Pi sound card via ALSA
 #   'Q'                       send 'I' again when idle (answers may have been lost)
+#   'Y' <tok>                 sync: answered with 'Y' <tok> <n> after all earlier
+#                             commands are done, n = chunks not acknowledged yet
 #   'V' <vol 0..100>          volume
 #   'E' <param> <value 0..100> equalizer band / preamp (MHIP_* 3..13), 50 = unity
 #   'D' <addr:u32> <len:u16>  chunk of MP3 data in A314 memory at addr
 # Pi -> Amiga:
 #   'K'                       one 'D' chunk has been copied out of A314 memory;
 #                             the Amiga may reuse that buffer
+#   'Y' <tok> <n>             answer to 'Y' (WHDLoad.Audio: start of a new stream,
+#                             chunks in flight after the OS was active)
 #   'I'                       idle: everything was played out (or nothing arrived
 #                             for PIMHI_IDLE seconds) -> MHIF_OUT_OF_DATA
 #
@@ -664,6 +668,11 @@ def on_amiga_data(payload):
         do_pause()
     elif cmd == b'E' and len(payload) >= 3:
         set_eq(payload[1], payload[2])
+    elif cmd == b'Y' and len(payload) >= 2:
+        # sync (WHDLoad.Audio): every 'D' before has been read out of A314 memory,
+        # len(marks) chunks still wait for their 'K'
+        if stream_id is not None:
+            send_msg(stream_id, MSG_DATA, b'Y' + bytes([payload[1], min(len(marks), 255)]))
     elif cmd == b'Q':
         # query (WHDLoad.Audio after the OS was active): report 'I' again if idle
         idle_sent = False

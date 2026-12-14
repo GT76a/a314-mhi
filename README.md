@@ -52,9 +52,10 @@ Build `mhia314.library` with vbcc (`make` or `build.bat`) and copy it to
 | `P` / `S` / `A` | play (resume) / stop / pause |
 | `O` `P`\|`A` | output on Paula / on the Pi's sound card |
 | `Q` | report `I` again when idle (answers may have been lost) |
+| `Y` tok | sync: answered with `Y` tok n when all earlier commands are done; n = chunks not acknowledged yet |
 | `V` vol | volume 0..100 |
 | `E` param value | equalizer |
 | `D` addr len | chunk of stream data in A314 memory |
 
 Pi -> Amiga: `K` = chunk copied, buffer can be reused; `I` = idle, everything
-played out.
+played out; `Y` tok n = answer to `Y`.
