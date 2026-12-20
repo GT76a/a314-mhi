@@ -4,6 +4,9 @@
  *
  * Build with vbcc, see Makefile.
  *
+ * 1.4 (18.12.2026): MHIStop forgets all buffers instead of returning them via
+ * MHIGetEmpty (HippoPlayer seek played choppy, garbled MP3 afterwards).
+ *
  * 1.3 (11.12.2026): output selectable with ENV:mhia314/Output = PAULA (default) or
  * USB / ALSA / PI (sound card on the Pi). The helper process reads it on every
  * MHIAllocDecoder, tells pimhi.py ('O' 'P' / 'O' 'A') and the Paula process is only
@@ -1246,18 +1249,21 @@ void MHIPlay(REG(a3) APTR handle)
 void MHIStop(REG(a3) APTR handle)
 {
 	struct Decoder *d = handle;
-	BOOL any;
 	if (!d)
 		return;
 	ObtainSemaphore(&d->sem);
 	d->state = MHIF_STOPPED;
 	d->idle = d->dead;
-	any = flush_all(d);
+	flush_all(d);
+	/* MHI: after MHIStop every buffer is forgotten and the player queues
+	 * them again (HippoPlayer seek: all 8 buffers straight from its own
+	 * memory). Handing them back through MHIGetEmpty made the player fill
+	 * buffers that were already queued again -> overwritten data, choppy
+	 * and garbled sound after every seek (1.4). */
+	free_list(&d->empty);
 	d->stop_gen++;
 	ReleaseSemaphore(&d->sem);
 	wake_helper(d);
-	if (any)
-		Signal(d->app, d->app_mask);
 }
 
 /* Per MHI docs: only pauses; MHIPlay resumes. */
@@ -1281,7 +1287,7 @@ ULONG MHIQuery(REG(d1) ULONG query)
 	{
 	case MHIQ_CAPABILITIES:    return (ULONG)MHI_CAPABILITIES;
 	case MHIQ_DECODER_NAME:    return (ULONG)"A314 MPEG decoder (pimhi)";
-	case MHIQ_DECODER_VERSION: return (ULONG)"1.3";
+	case MHIQ_DECODER_VERSION: return (ULONG)"1.4";
 	case MHIQ_AUTHOR:          return (ULONG)"mhia314";
 	case MHIQ_IS_HARDWARE:     return MHIF_TRUE;
 	case MHIQ_IS_68K:          return MHIF_TRUE;

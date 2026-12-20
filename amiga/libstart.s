@@ -37,7 +37,7 @@ romtag:	dc.w	$4afc			; RTC_MATCHWORD
 	dc.l	inittab
 
 libname:	dc.b	"mhia314.library",0
-idstring:	dc.b	"mhia314.library 1.3 (11.12.2026)",13,10,0
+idstring:	dc.b	"mhia314.library 1.4 (18.12.2026)",13,10,0
 	even
 
 inittab:	dc.l	34			; sizeof(struct Library)
