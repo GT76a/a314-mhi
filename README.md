@@ -1,7 +1,8 @@
 # a314-mhi
 
 MHI decoder driver for the [A314](https://github.com/niklasekstrom/a314)
-(Amiga 500 trapdoor / A600 / A1200 version with a Raspberry Pi). The Amiga
+(with a Raspberry Pi). Tested on the A314 for the A500 (trapdoor). The
+clockport version (A600/A1200) should work but is untested. The Amiga
 side, `mhia314.library`, sends the compressed stream through A314 memory to the
 Pi; the service `pimhi.py` decodes it there and plays it either on Paula (via
 the a314 `piaudio` service) or on a sound card connected to the Pi.
