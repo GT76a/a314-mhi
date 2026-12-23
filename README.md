@@ -17,8 +17,9 @@ Authors: GT76 & Claude
 
 | Path | |
 |---|---|
-| `amiga/mhia314.c`, `amiga/libstart.s` | mhia314.library 1.4 (vbcc) |
-| `amiga/Makefile`, `amiga/build.bat` | build files; need `mhi.h` (MHI SDK) and the a314 headers `a314device/a314.h`, `proto_a314.h`; the Makefile also lists the test player `mhitest.c`, which is not included |
+| `amiga/mhia314.c`, `amiga/libstart.s` | mhia314.library 1.5 (amiga-gcc) |
+| `amiga/a314_inline.h` | calls into `a314.device` for GCC (replaces `proto_a314.h`) |
+| `amiga/Makefile`, `amiga/build.sh` | build files; need `mhi.h` (MHI SDK) in `amiga/` and the a314 header `a314device/a314.h` |
 | `pi/pimhi.py` | decoding service for a314d on the Pi |
 
 ## Pi installation
@@ -40,8 +41,9 @@ M4A files need their index at the start:
 
 ## Amiga installation
 
-Build `mhia314.library` with vbcc (`make` or `build.bat`) and copy it to
-`LIBS:MHI/`. Output selection, read on every MHIAllocDecoder:
+Build `mhia314.library` with amiga-gcc (`make` or `sh build.sh`, no other
+assembler or linker needed) and copy `dist/68000/mhia314.library` or
+`dist/68020/mhia314.library` to `LIBS:MHI/`. Output selection, read on every MHIAllocDecoder:
 
     SetEnv SAVE mhia314/Output PAULA   ; Paula, 8 bit 18 kHz (default)
     SetEnv SAVE mhia314/Output USB     ; sound card on the Pi (also ALSA or PI)

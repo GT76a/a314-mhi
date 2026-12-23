@@ -2,7 +2,11 @@
  * mhia314.library - MHI decoder driver that offloads MP3 decoding to the
  * Raspberry Pi of an A314 (service "pimhi", see pimhi.py).
  *
- * Build with vbcc, see Makefile.
+ * Build with amiga-gcc (m68k-amigaos-gcc), see Makefile. The register arguments
+ * of the library functions are handled by the stubs in libstart.s.
+ *
+ * 1.5 (22.12.2026): MHIFreeDecoder could signal the helper process after it had
+ * already ended (rare freeze when the player quits). Built with amiga-gcc.
  *
  * 1.4 (18.12.2026): MHIStop forgets all buffers instead of returning them via
  * MHIGetEmpty (HippoPlayer seek played choppy, garbled MP3 afterwards).
@@ -46,10 +50,8 @@
 #include <proto/dos.h>
 
 #include "mhi.h"
-#include "/a314device/a314.h"
-#include "/a314device/proto_a314.h"
-
-#define REG(r) __reg(#r)
+#include "a314device/a314.h"
+#include "a314_inline.h"
 
 /* Formats announced to the host program (MIME list, see the MHIQuery docs).
  * Default (1.3): the wide list, pimhi.py sends non-MP3 streams to ffmpeg.
@@ -699,9 +701,6 @@ struct AudioCtx
 	BOOL dev_open, audio_open, connected, write_pending, a314_chip;
 };
 
-/* amiga.lib's BeginIO() is not linked (-nostdlib): call the device vector directly. */
-void __BeginIO(__reg("a1") struct IORequest *io, __reg("a6") struct Library *dev) = "\tjsr\t-30(a6)";
-
 static void zero_mem(void *p, ULONG n)
 {
 	UBYTE *b = p;
@@ -732,7 +731,7 @@ static void au_submit(struct AudioCtx *a, int index)
 	r->ioa_Period = AU_PERIOD;
 	r->ioa_Volume = 64;
 	r->ioa_Cycles = 1;
-	__BeginIO((struct IORequest *)r, (struct Library *)r->ioa_Request.io_Device);
+	begin_io((struct IORequest *)r);
 	a->au_active[index] = TRUE;
 }
 
@@ -1029,10 +1028,14 @@ static void stop_audio(struct Decoder *d, BYTE bit, ULONG hs)
 /* Ask the helper process to finish and wait for it (d->caller / d->hs_mask must be set). */
 static void stop_helper(struct Decoder *d, BYTE bit, ULONG hs)
 {
-	ObtainSemaphore(&d->sem);
+	/* The helper runs at higher priority and may already be awake (an answer from
+	 * the Pi). Once it sees d->quit it can finish completely before we go on, and
+	 * Signal() would then hit a task that no longer exists. Forbid() makes setting
+	 * the flag and signalling one step (1.5). */
+	Forbid();
 	d->quit = TRUE;
-	ReleaseSemaphore(&d->sem);
 	wake_helper(d);
+	Permit();
 	if (bit >= 0)
 		Wait(hs);
 	else
@@ -1041,7 +1044,7 @@ static void stop_helper(struct Decoder *d, BYTE bit, ULONG hs)
 
 /* ------------------------------------------------------------ MHI functions */
 
-APTR MHIAllocDecoder(REG(a0) struct Task *task, REG(d0) ULONG mhisignal)
+APTR MHIAllocDecoder(struct Task *task, ULONG mhisignal)
 {
 	struct Decoder *d;
 	BYTE bit;
@@ -1134,7 +1137,7 @@ fail:
 	return NULL;
 }
 
-void MHIFreeDecoder(REG(a3) APTR handle)
+void MHIFreeDecoder(APTR handle)
 {
 	struct Decoder *d = handle;
 	BYTE bit;
@@ -1166,7 +1169,7 @@ void MHIFreeDecoder(REG(a3) APTR handle)
 	ReleaseSemaphore(&g_dec_sem);
 }
 
-BOOL MHIQueueBuffer(REG(a3) APTR handle, REG(a0) APTR buffer, REG(d0) ULONG size)
+LONG MHIQueueBuffer(APTR handle, APTR buffer, ULONG size)
 {
 	struct Decoder *d = handle;
 	struct Buf *b;
@@ -1197,7 +1200,7 @@ BOOL MHIQueueBuffer(REG(a3) APTR handle, REG(a0) APTR buffer, REG(d0) ULONG size
 	return TRUE;
 }
 
-APTR MHIGetEmpty(REG(a3) APTR handle)
+APTR MHIGetEmpty(APTR handle)
 {
 	struct Decoder *d = handle;
 	struct Buf *b;
@@ -1216,7 +1219,7 @@ APTR MHIGetEmpty(REG(a3) APTR handle)
 	return data;
 }
 
-ULONG MHIGetStatus(REG(a3) APTR handle)
+ULONG MHIGetStatus(APTR handle)
 {
 	struct Decoder *d = handle;
 	ULONG st;
@@ -1234,7 +1237,7 @@ ULONG MHIGetStatus(REG(a3) APTR handle)
 	return st;
 }
 
-void MHIPlay(REG(a3) APTR handle)
+void MHIPlay(APTR handle)
 {
 	struct Decoder *d = handle;
 	if (!d)
@@ -1246,7 +1249,7 @@ void MHIPlay(REG(a3) APTR handle)
 	wake_helper(d);
 }
 
-void MHIStop(REG(a3) APTR handle)
+void MHIStop(APTR handle)
 {
 	struct Decoder *d = handle;
 	if (!d)
@@ -1267,7 +1270,7 @@ void MHIStop(REG(a3) APTR handle)
 }
 
 /* Per MHI docs: only pauses; MHIPlay resumes. */
-void MHIPause(REG(a3) APTR handle)
+void MHIPause(APTR handle)
 {
 	struct Decoder *d = handle;
 	if (!d)
@@ -1281,13 +1284,13 @@ void MHIPause(REG(a3) APTR handle)
 	wake_helper(d);
 }
 
-ULONG MHIQuery(REG(d1) ULONG query)
+ULONG MHIQuery(ULONG query)
 {
 	switch (query)
 	{
 	case MHIQ_CAPABILITIES:    return (ULONG)MHI_CAPABILITIES;
 	case MHIQ_DECODER_NAME:    return (ULONG)"A314 MPEG decoder (pimhi)";
-	case MHIQ_DECODER_VERSION: return (ULONG)"1.4";
+	case MHIQ_DECODER_VERSION: return (ULONG)"1.5";
 	case MHIQ_AUTHOR:          return (ULONG)"mhia314";
 	case MHIQ_IS_HARDWARE:     return MHIF_TRUE;
 	case MHIQ_IS_68K:          return MHIF_TRUE;
@@ -1305,12 +1308,12 @@ ULONG MHIQuery(REG(d1) ULONG query)
 	}
 }
 
-void MHISetParam(REG(a3) APTR handle, REG(d0) UWORD param, REG(d1) ULONG value)
+void MHISetParam(APTR handle, ULONG param, ULONG value)
 {
 	struct Decoder *d = handle;
 	if (!d)
 		return;
-	if (param == MHIP_VOLUME)
+	if ((UWORD)param == MHIP_VOLUME)
 	{
 		if (value > 100)
 			value = 100;
@@ -1325,7 +1328,7 @@ void MHISetParam(REG(a3) APTR handle, REG(d0) UWORD param, REG(d1) ULONG value)
 
 /* ------------------------------------------------------ library boilerplate */
 
-struct Library *LibInit(REG(a0) BPTR seglist, REG(d0) struct Library *lib, REG(a6) struct ExecBase *sysbase)
+struct Library *LibInit(BPTR seglist, struct Library *lib, struct ExecBase *sysbase)
 {
 	SysBase = sysbase;
 	g_seglist = seglist;
@@ -1336,14 +1339,14 @@ struct Library *LibInit(REG(a0) BPTR seglist, REG(d0) struct Library *lib, REG(a
 	return lib;
 }
 
-struct Library *LibOpen(REG(a6) struct Library *lib)
+struct Library *LibOpen(struct Library *lib)
 {
 	lib->lib_OpenCnt++;
 	lib->lib_Flags &= ~LIBF_DELEXP;
 	return lib;
 }
 
-BPTR LibExpunge(REG(a6) struct Library *lib)
+BPTR LibExpunge(struct Library *lib)
 {
 	if (lib->lib_OpenCnt)
 	{
@@ -1359,14 +1362,9 @@ BPTR LibExpunge(REG(a6) struct Library *lib)
 	}
 }
 
-BPTR LibClose(REG(a6) struct Library *lib)
+BPTR LibClose(struct Library *lib)
 {
 	if (--lib->lib_OpenCnt == 0 && (lib->lib_Flags & LIBF_DELEXP))
 		return LibExpunge(lib);
-	return 0;
-}
-
-ULONG LibReserved(void)
-{
 	return 0;
 }
