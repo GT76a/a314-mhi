@@ -230,11 +230,10 @@ def read_mem(address, length):
 # ------------------------------------------------------------------ player
 
 # ------------------------------------------------------------------ equalizer
-# Handles the optional 'E' protocol command. The current mhia314.c only reports and sends
-# volume control, so this EQ path stays dormant until the Amiga-side driver sends EQ commands.
+# Handles the 'E' protocol command (sent by mhia314.library 1.6 and later).
 # Applied to the decoded PCM before the volume stage, by FFT overlap-add: windowed frames of
 # EQ_FRAME samples, hop EQ_HOP. Costs a latency of EQ_HOP samples (57 ms at 18 kHz) and needs
-# numpy (apt install python3-numpy). Without numpy the settings are ignored.
+# numpy in the Python that runs this service. Without numpy the settings are ignored.
 EQ_RANGE_DB = float(os.environ.get('PIMHI_EQ_RANGE', '20'))     # 0 = -range, 50 = 0 dB, 100 = +range
 EQ_FRAME = 2048
 EQ_HOP = EQ_FRAME // 2
@@ -242,6 +241,15 @@ EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 # MHIP parameter -> index in EQ_FREQS (3-band: 3/4/5, 5-band adds 7/8, 10-band adds 9..13)
 EQ_PARAM_BAND = {9: 0, 3: 1, 10: 2, 7: 3, 11: 4, 4: 5, 12: 6, 8: 7, 13: 8, 5: 9}
 EQ_PARAM_PRE = 6                    # MHIP_PREFACTOR
+
+# Limiter behind the equalizer: raised bands push loud music above full scale. Instead of
+# cutting off the peaks (distortion) the level is turned down just before a peak and
+# recovers slowly. PIMHI_LIMITER=0 switches it off.
+LIM_ON = os.environ.get('PIMHI_LIMITER', '1') != '0'
+LIM_CEIL = 32000.0                  # highest sample value let through
+LIM_BLOCK = 64                      # samples per gain step
+LIM_AHEAD = 8                       # blocks of look-ahead (28 ms at 18 kHz)
+LIM_RELEASE = float(os.environ.get('PIMHI_LIM_RELEASE', '4'))   # recovery in dB per second
 
 eq_db = [0.0] * len(EQ_FREQS)       # gain per band in dB
 eq_pre_db = 0.0
@@ -266,13 +274,47 @@ def set_eq(param, value):
     if np is None:
         if not eq_warned:
             eq_warned = True
-            logger.warning('Equalizer settings received but numpy is missing (apt install python3-numpy)')
+            logger.warning('Equalizer settings received but numpy is missing (see README)')
         return
     if eq is not None:
         eq.set_curve(eq_db, eq_pre_db)
 
 
 if np is not None:
+    class Limiter:
+        """Look-ahead peak limiter, both channels together. Takes multiples of LIM_BLOCK."""
+
+        def __init__(self, rate):
+            self.step = LIM_RELEASE * LIM_BLOCK / rate              # recovery per block in dB
+            self.buf = np.zeros((LIM_AHEAD * LIM_BLOCK, 2))         # audio waiting for its gain
+            self.need = [0.0] * LIM_AHEAD                           # its required gain in dB
+            self.node = 0.0                                         # gain at the current block border
+            self.ramp = np.arange(LIM_BLOCK) / float(LIM_BLOCK)
+
+        def process(self, x):
+            count = len(x) // LIM_BLOCK
+            peak = np.abs(x).reshape(count, -1).max(axis=1)
+            self.need += np.minimum(0.0, 20.0 * np.log10(LIM_CEIL / np.maximum(peak, 1.0))).tolist()
+            self.buf = np.concatenate((self.buf, x))
+            nodes = [self.node]
+            for k in range(1, count + 1):
+                # the gain at a border suits the blocks on both sides, and falls in a
+                # straight line towards every peak ahead
+                g = min(0.0, self.node + self.step, self.need[k - 1])
+                for j in range(LIM_AHEAD):
+                    need = self.need[k + j]
+                    if need < g:
+                        g = min(g, max(need, need + (self.node - need) * j / (j + 1.0)))
+                self.node = g
+                nodes.append(g)
+            lin = 10.0 ** (np.array(nodes) / 20.0)
+            curve = lin[:-1, None] + (lin[1:] - lin[:-1])[:, None] * self.ramp
+            n = count * LIM_BLOCK
+            y = self.buf[:n] * curve.reshape(-1)[:, None]
+            self.buf = self.buf[n:]
+            self.need = self.need[count:]
+            return y
+
     class Equalizer:
         """Streaming FFT equalizer for 16 bit little endian stereo PCM."""
 
@@ -283,6 +325,7 @@ if np is not None:
             self.inbuf = np.zeros((EQ_HOP, 2))                      # EQ_HOP zeros of start-up delay
             self.acc = np.zeros((EQ_FRAME, 2))
             self.partial = b''
+            self.limiter = Limiter(rate) if LIM_ON else None
             self.set_curve(eq_db, eq_pre_db)
 
         def set_curve(self, band_db, pre_db):
@@ -308,6 +351,8 @@ if np is not None:
             if not out:
                 return b''
             y = np.concatenate(out)
+            if self.limiter:
+                y = self.limiter.process(y)
             return np.clip(np.rint(y), -32768, 32767).astype('<i2').tobytes()
 
 

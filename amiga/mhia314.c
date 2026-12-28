@@ -5,6 +5,9 @@
  * Build with amiga-gcc (m68k-amigaos-gcc), see Makefile. The register arguments
  * of the library functions are handled by the stubs in libstart.s.
  *
+ * 1.6 (23.12.2026): equalizer (3, 5, 10 band and preamp) is reported as supported
+ * and forwarded to the Pi (pimhi.py needs numpy to apply it).
+ *
  * 1.5 (22.12.2026): MHIFreeDecoder could signal the helper process after it had
  * already ended (rare freeze when the player quits). Built with amiga-gcc.
  *
@@ -119,6 +122,8 @@ struct Decoder
 	UBYTE wire_state;	/* last transport state successfully sent to the Pi */
 	ULONG stop_gen, sent_stop_gen;	/* every Stop must be delivered, even if state is already STOPPED */
 	UBYTE volume;
+	UWORD eq_dirty;		/* bit n: eq_value[n] (MHIP_* 3..13) has to be sent */
+	UBYTE eq_value[MHIP_BAND9 + 1];	/* 0 = max. cut .. 50 = unity .. 100 = max. boost */
 	BOOL volume_dirty;	/* retain only the newest value instead of queueing updates */
 
 	struct Chunk fl[MAXFLIGHT];
@@ -287,9 +292,9 @@ static void send_cmds(struct Decoder *d, struct HelperCtx *h)
 {
 	for (;;)
 	{
-		char m[2];
+		char m[3];
 		int len = 1;
-		UBYTE cmd = 0, target_state = MHIF_STOPPED, value = 0;
+		UBYTE cmd = 0, target_state = MHIF_STOPPED, value = 0, param = 0;
 		ULONG gen = 0;
 		BOOL have_cmd = FALSE;
 		BYTE r;
@@ -335,11 +340,22 @@ static void send_cmds(struct Decoder *d, struct HelperCtx *h)
 			len = 2;
 			have_cmd = TRUE;
 		}
+		else if (d->eq_dirty)
+		{
+			for (param = MHIP_BASS; !(d->eq_dirty & (1U << param)); param++)
+				;
+			d->eq_dirty &= ~(1U << param);	/* a newer value sets it again */
+			cmd = 'E';
+			value = d->eq_value[param];
+			len = 3;
+			have_cmd = TRUE;
+		}
 
 		if (have_cmd)
 		{
 			m[0] = cmd;
-			m[1] = value;
+			m[1] = (cmd == 'E') ? param : value;
+			m[2] = value;
 		}
 		ReleaseSemaphore(&d->sem);
 		if (!have_cmd)
@@ -1290,7 +1306,7 @@ ULONG MHIQuery(ULONG query)
 	{
 	case MHIQ_CAPABILITIES:    return (ULONG)MHI_CAPABILITIES;
 	case MHIQ_DECODER_NAME:    return (ULONG)"A314 MPEG decoder (pimhi)";
-	case MHIQ_DECODER_VERSION: return (ULONG)"1.5";
+	case MHIQ_DECODER_VERSION: return (ULONG)"1.6";
 	case MHIQ_AUTHOR:          return (ULONG)"mhia314";
 	case MHIQ_IS_HARDWARE:     return MHIF_TRUE;
 	case MHIQ_IS_68K:          return MHIF_TRUE;
@@ -1303,7 +1319,13 @@ ULONG MHIQuery(ULONG query)
 	case MHIQ_LAYER3:
 	case MHIQ_VARIABLE_BITRATE:
 	case MHIQ_JOINT_STEREO:
-	case MHIQ_VOLUME_CONTROL:  return MHIF_SUPPORTED;
+	case MHIQ_VOLUME_CONTROL:
+	case MHIQ_BASS_CONTROL:
+	case MHIQ_MID_CONTROL:
+	case MHIQ_TREBLE_CONTROL:
+	case MHIQ_PREFACTOR_CONTROL:
+	case MHIQ_5_BAND_EQ:
+	case MHIQ_10_BAND_EQ:      return MHIF_SUPPORTED;
 	default:                   return MHIF_UNSUPPORTED;
 	}
 }
@@ -1323,7 +1345,17 @@ void MHISetParam(APTR handle, ULONG param, ULONG value)
 		ReleaseSemaphore(&d->sem);
 		wake_helper(d);
 	}
-	/* all other parameters (panning, EQ, ...) are reported as unsupported */
+	else if ((UWORD)param >= MHIP_BASS && (UWORD)param <= MHIP_BAND9)
+	{
+		if (value > 100)
+			value = 100;
+		ObtainSemaphore(&d->sem);
+		d->eq_value[(UWORD)param] = (UBYTE)value;
+		d->eq_dirty |= 1U << (UWORD)param;
+		ReleaseSemaphore(&d->sem);
+		wake_helper(d);
+	}
+	/* all other parameters (panning, crossmixing) are reported as unsupported */
 }
 
 /* ------------------------------------------------------ library boilerplate */

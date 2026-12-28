@@ -29,7 +29,7 @@ romtag:	.word	0x4afc			/* RTC_MATCHWORD */
 libname:
 	.asciz	"mhia314.library"
 idstring:
-	.ascii	"mhia314.library 1.5 (22.12.2026) gcc"
+	.ascii	"mhia314.library 1.6 (23.12.2026) gcc"
 	.byte	13,10,0
 	.even
 
